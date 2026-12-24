@@ -33,7 +33,7 @@ func TestNegotiatedAddPathDPathPublication(t *testing.T) {
 	}{
 		{"announcement", vpnFamily, true, dpath, vpn, "add", false, false},
 		{"withdrawal", vpnFamily, false, dpath, vpn, "del", false, false},
-		{"malformed announcement", vpnFamily, true, []byte{1, 0}, vpn, "del", false, true},
+		{"malformed announcement", vpnFamily, true, []byte{1, 0}, vpn, "add", false, true},
 		{"empty MP_UNREACH with D-PATH", vpnFamily, false, dpath, nil, "", false, false},
 		{"bare MP_UNREACH", vpnFamily, false, nil, nil, "del", true, false},
 		// VPN parsing retries the opposite ADD-PATH mode. Unicast has no such
@@ -65,14 +65,15 @@ func TestNegotiatedAddPathDPathPublication(t *testing.T) {
 				queue <- bmp.Message{PeerHeader: makePeerHeader(t, bmp.PeerType0, view.flags), Payload: &bmp.RouteMonitor{Update: update}}
 				close(queue)
 				p.Producer(queue, nil)
+				msgs, _, _ := splitAttributeErrors(t, pub.msgs)
 				want := 2 // PeerUp followed by one route.
 				if tt.action == "" {
 					want = 1
 				} else if tt.eor {
 					want = 3 // Compatibility EOR followed by the control event.
 				}
-				if len(pub.msgs) != want || pub.msgs[0].msgType != bmp.PeerStateChangeMsg {
-					t.Fatalf("publications = %+v, want PeerUp and %d subsequent messages", pub.msgs, want-1)
+				if len(msgs) != want || msgs[0].msgType != bmp.PeerStateChangeMsg {
+					t.Fatalf("publications = %+v, want PeerUp and %d subsequent messages", msgs, want-1)
 				}
 				if want == 1 {
 					return
@@ -81,22 +82,22 @@ func TestNegotiatedAddPathDPathPublication(t *testing.T) {
 				if tt.family.SAFI == 1 {
 					wantType, wantLength = bmp.UnicastPrefixV4Msg, 24
 				}
-				if pub.msgs[1].msgType != wantType {
-					t.Fatalf("message type = %d, want %d", pub.msgs[1].msgType, wantType)
+				if msgs[1].msgType != wantType {
+					t.Fatalf("message type = %d, want %d", msgs[1].msgType, wantType)
 				}
 				var route L3VPNPrefix
-				if err := json.Unmarshal(pub.msgs[1].payload, &route); err != nil {
+				if err := json.Unmarshal(msgs[1].payload, &route); err != nil {
 					t.Fatal(err)
 				}
 				if route.Action != tt.action || route.IsEOR != tt.eor || route.IsAdjRIBOut != (view.flags == 0x10) {
 					t.Fatalf("unexpected route action, EOR or direction: %+v", route)
 				}
 				if tt.eor {
-					if pub.msgs[2].msgType != bmp.EndOfRIBMsg {
-						t.Fatalf("control message type = %d, want %d", pub.msgs[2].msgType, bmp.EndOfRIBMsg)
+					if msgs[2].msgType != bmp.EndOfRIBMsg {
+						t.Fatalf("control message type = %d, want %d", msgs[2].msgType, bmp.EndOfRIBMsg)
 					}
 					var marker EndOfRIB
-					if err := json.Unmarshal(pub.msgs[2].payload, &marker); err != nil {
+					if err := json.Unmarshal(msgs[2].payload, &marker); err != nil {
 						t.Fatal(err)
 					}
 					wantMarker := EndOfRIB{
@@ -115,7 +116,11 @@ func TestNegotiatedAddPathDPathPublication(t *testing.T) {
 					t.Errorf("route = %+v, want 192.0.2.0/%d with PathID 256", route, wantLength)
 				}
 				attrsGot := route.BaseAttributes
-				if attrsGot == nil || !bytes.Equal(attrsGot.DPathAttr, tt.dpath) || attrsGot.DPathMalformed != tt.malformed || (attrsGot.DPath == nil) != tt.malformed {
+				wantRaw := tt.dpath
+				if tt.malformed {
+					wantRaw = nil
+				}
+				if attrsGot == nil || !bytes.Equal(attrsGot.DPathAttr, wantRaw) || attrsGot.DPathMalformed != tt.malformed || (attrsGot.DPath == nil) != tt.malformed {
 					t.Errorf("D-PATH not preserved: %+v", attrsGot)
 				}
 			})

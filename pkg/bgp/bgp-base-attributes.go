@@ -72,8 +72,8 @@ type BaseAttributes struct {
 	// PEDistinguisherLabels holds the RFC 6514 §8 PE Distinguisher Labels attribute (Type 27).
 	// Left nil when the attribute is malformed.
 	PEDistinguisherLabels []PEDistinguisherLabel `json:"pe_distinguisher_labels,omitempty"`
-	// PEDistinguisherLabelsMalformed requests treat-as-withdraw for a malformed
-	// PE Distinguisher Labels attribute whose Partial bit is set (RFC 6514 §8).
+	// PEDistinguisherLabelsMalformed reports a malformed PE Distinguisher Labels
+	// attribute whose Partial bit is set (RFC 6514 §8).
 	PEDistinguisherLabelsMalformed bool     `json:"pe_distinguisher_labels_malformed,omitempty"`
 	LgCommunityList                []string `json:"large_community_list,omitempty"`
 	// PrefixSID represents the Prefix Segment Identifier (SID) attribute as defined in RFC 8669.
@@ -84,10 +84,11 @@ type BaseAttributes struct {
 	// DPath holds the decoded RFC 10039 Section 4 D-PATH attribute (type 36).
 	DPath *DPath `json:"d_path,omitempty"`
 	// DPathAttr retains an independent copy of the first D-PATH attribute value.
+	// Left nil when the attribute is malformed.
 	DPathAttr []byte `json:"d_path_attr,omitempty"`
-	// DPathMalformed requests treat-as-withdraw for a malformed D-PATH attribute.
+	// DPathMalformed reports a malformed D-PATH attribute (RFC 10039 Section 4).
 	DPathMalformed bool `json:"d_path_malformed,omitempty"`
-	// AttrSetMalformed requests treat-as-withdraw for a malformed ATTR_SET
+	// AttrSetMalformed reports a malformed ATTR_SET
 	// (RFC 7606 Section 7.16, RFC 6368 Section 5).
 	AttrSetMalformed bool `json:"attr_set_malformed,omitempty"`
 	// NHCAttr retains the raw NHC attribute value for forensic use.
@@ -124,6 +125,12 @@ type BaseAttributes struct {
 	// prefixSIDErr is the error from decoding the first Prefix-SID attribute.
 	// It is a diagnostic only and is neither published nor compared.
 	prefixSIDErr error
+	// dPathErr, peDistinguisherLabelsErr and attrSetErr are the errors behind
+	// DPathMalformed, PEDistinguisherLabelsMalformed and AttrSetMalformed.
+	// Like prefixSIDErr they are neither published nor compared.
+	dPathErr                 error
+	peDistinguisherLabelsErr error
+	attrSetErr               error
 }
 
 // UnknownPathAttribute is the raw form of a BGP path attribute that
@@ -144,6 +151,27 @@ func (ba *BaseAttributes) PrefixSIDError() error {
 		return nil
 	}
 	return ba.prefixSIDErr
+}
+
+// MalformedAttributeError returns why the first path attribute of type attrType
+// is malformed, or nil if it is not. It covers PE Distinguisher Labels (27),
+// D-PATH (36), BGP Prefix-SID (40) and ATTR_SET (128). It is safe to call on a
+// nil receiver.
+func (ba *BaseAttributes) MalformedAttributeError(attrType uint8) error {
+	if ba == nil {
+		return nil
+	}
+	switch attrType {
+	case 27:
+		return ba.peDistinguisherLabelsErr
+	case 36:
+		return ba.dPathErr
+	case 40:
+		return ba.prefixSIDErr
+	case 128:
+		return ba.attrSetErr
+	}
+	return nil
 }
 
 func (ba *BaseAttributes) Equal(oba *BaseAttributes) (bool, []string) {
@@ -446,11 +474,15 @@ func unmarshalBaseAttrsFromSlice(attrs []PathAttribute, as4hint *bool) (*BaseAtt
 			labels, err := unmarshalPEDistinguisherLabels(b, func() int { return lookupOriginatorLen(attrs) })
 			if err != nil {
 				glog.Errorf("failed to parse PE Distinguisher Labels attribute: %v", err)
-				// RFC 6514 §8: with the Partial bit set, the UPDATE is treated as
-				// withdrawn; the producer applies it. Otherwise only the attribute is dropped.
+				// RFC 6514 §8 prescribes treat-as-withdraw only with the Partial
+				// bit set, so only that case is reported; otherwise the attribute
+				// is just dropped.
 				// An undecidable family is not malformed, so it is only dropped.
 				baseAttr.PEDistinguisherLabelsMalformed = attr.AttributeTypeFlags&0x20 != 0 &&
 					!errors.Is(err, errPEDistLabelsFamilyUnknown)
+				if baseAttr.PEDistinguisherLabelsMalformed {
+					baseAttr.peDistinguisherLabelsErr = err
+				}
 			} else {
 				baseAttr.PEDistinguisherLabels = labels
 			}
@@ -481,13 +513,13 @@ func unmarshalBaseAttrsFromSlice(attrs []PathAttribute, as4hint *bool) (*BaseAtt
 				continue
 			}
 			dPathSeen = true
-			baseAttr.DPathAttr = append([]byte(nil), b...)
 			dpath, err := UnmarshalDPath(b)
 			if err != nil {
-				// Preserve other attributes and explicit withdrawals. The producer
-				// applies RFC 10039 Section 4 treat-as-withdraw to reachable NLRIs.
+				// The diagnostic topic carries the bytes, so they are not published here.
 				baseAttr.DPathMalformed = true
+				baseAttr.dPathErr = err
 			} else {
+				baseAttr.DPathAttr = append([]byte(nil), b...)
 				baseAttr.DPath = dpath
 			}
 		case 39:
@@ -533,14 +565,19 @@ func unmarshalBaseAttrsFromSlice(attrs []PathAttribute, as4hint *bool) (*BaseAtt
 			}
 			attrSetSeen = true
 			attrSet, err := UnmarshalAttrSet(b)
-			if err != nil {
-				// Publish the undecodable set raw instead of dropping it.
+			switch {
+			case errors.Is(err, errAttrSetNested):
+				// A nested set is only unsupported, so publish it raw.
 				glog.Errorf("failed to unmarshal ATTR_SET attribute; publishing raw bytes as unknown attribute 128: %v", err)
 				baseAttr.UnknownAttributes = append(baseAttr.UnknownAttributes, newUnknownPathAttribute(attr))
-				// RFC 7606 §7.16: malformed set is treat-as-withdraw;
-				// a nested set is only unsupported.
-				baseAttr.AttrSetMalformed = !errors.Is(err, errAttrSetNested)
-			} else {
+			case err != nil:
+				// The set is malformed (RFC 6368 §5), handled per RFC 7606 §7.16.
+				// The diagnostic topic carries the bytes, so they are not
+				// published here.
+				glog.Errorf("failed to unmarshal ATTR_SET attribute: %v", err)
+				baseAttr.AttrSetMalformed = true
+				baseAttr.attrSetErr = err
+			default:
 				baseAttr.AttrSet = attrSet
 			}
 		default:

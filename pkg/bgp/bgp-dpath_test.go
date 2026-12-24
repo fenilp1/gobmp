@@ -126,8 +126,12 @@ func TestDPathBaseAttributes(t *testing.T) {
 			if got.Origin != "igp" || got.DPathMalformed != tt.malformed {
 				t.Fatalf("origin = %q, malformed = %v; want igp, %v", got.Origin, got.DPathMalformed, tt.malformed)
 			}
-			if len(tt.values) > 0 && !bytes.Equal(got.DPathAttr, tt.values[0]) {
-				t.Fatalf("raw D-PATH = %x, want %x", got.DPathAttr, tt.values[0])
+			var wantRaw []byte
+			if len(tt.values) > 0 && !tt.malformed {
+				wantRaw = tt.values[0]
+			}
+			if !bytes.Equal(got.DPathAttr, wantRaw) {
+				t.Fatalf("raw D-PATH = %x, want %x", got.DPathAttr, wantRaw)
 			}
 			if len(tt.values) == 0 || tt.malformed {
 				if got.DPath != nil {

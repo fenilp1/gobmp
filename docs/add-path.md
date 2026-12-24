@@ -88,8 +88,8 @@ MP attributes. They cover both RIB directions, Loc-RIB table names, and a first
 ADD-PATH route immediately after PeerUp. A separate blocked-installation test
 checks that readiness is not exposed before the properties are installed.
 Combined wire regressions cover negotiated ADD-PATH with D-PATH in VPNv4
-announcements and withdrawals in both monitored directions, malformed D-PATH
-treat-as-withdraw, and genuine versus false End-of-RIB markers. A unicast
+announcements and withdrawals in both monitored directions, announcements with a
+malformed D-PATH, and genuine versus false End-of-RIB markers. A unicast
 withdrawal also checks the negotiated format without VPN parser fallback.
 These are local parser/producer checks; real-router and live-broker acceptance
 are separate validation activities.

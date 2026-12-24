@@ -96,41 +96,10 @@ func (p *producer) processMPReach(attribute []byte, ph *bmp.PerPeerHeader, updat
 		return
 	}
 	reachableUpdate := copyUpdate(update)
-	operation := AddPrefix
 	if reach, ok := nlri.(*bgp.MPReachNLRI); ok {
 		validateNHC(reachableUpdate, reach.AddressFamilyID, reach.SubAddressFamilyID, reach.NextHopAddress, ph)
-		// RFC 7606 Section 2 treats advertised routes as withdrawn. An empty
-		// MP_REACH advertises none and must not become an End-of-RIB marker.
-		if len(reach.NLRI) != 0 {
-			operation = attributeErrorOperation(reachableUpdate, reach.AddressFamilyID, reach.SubAddressFamilyID)
-		}
 	}
-	p.processMPUpdate(nlri, operation, ph, reachableUpdate)
-}
-
-// attributeErrorOperation applies treat-as-withdraw error handling to
-// announcements: RFC 10039 Section 4 for D-PATH and RFC 6514 Section 8 for a
-// malformed PE Distinguisher Labels attribute with the Partial bit set, and
-// RFC 7606 Section 7.16 for a malformed ATTR_SET. It is
-// shared by the MP_REACH_NLRI and legacy IPv4 NLRI paths.
-func attributeErrorOperation(update *bgp.Update, afi uint16, safi uint8) int {
-	if update == nil || update.BaseAttributes == nil {
-		return AddPrefix
-	}
-	attributes := update.BaseAttributes
-	if attributes.PEDistinguisherLabelsMalformed || attributes.AttrSetMalformed {
-		return DelPrefix
-	}
-	if attributes.DPath == nil && attributes.DPathAttr == nil && !attributes.DPathMalformed {
-		return AddPrefix
-	}
-	// RFC 10039 Section 4 item 7 permits D-PATH only on AFI 1/2 SAFI 128
-	// and AFI 25 SAFI 70; other enclosing families require treat-as-withdraw.
-	allowedFamily := ((afi == 1 || afi == 2) && safi == 128) || (afi == 25 && safi == 70)
-	if attributes.DPathMalformed || !allowedFamily {
-		return DelPrefix
-	}
-	return AddPrefix
+	p.processMPUpdate(nlri, AddPrefix, ph, reachableUpdate)
 }
 
 // isEndOfRIB reports whether update has the RFC 4724 Section 2 End-of-RIB
@@ -232,17 +201,7 @@ func (p *producer) processBGP4Update(ph *bmp.PerPeerHeader, update *bgp.Update) 
 	// Without announcements, p.nlri publishes End-of-RIB; emit it only for an
 	// UPDATE with the RFC 4724 Section 2 shape.
 	if len(reachableUpdate.NLRI) != 0 || isEndOfRIB(update) {
-		operation := AddPrefix
-		if len(reachableUpdate.NLRI) != 0 {
-			operation = attributeErrorOperation(reachableUpdate, 1, 1)
-			if operation == DelPrefix {
-				// Preserve explicit withdrawals while applying treat-as-withdraw
-				// (RFC 10039 Section 4, RFC 6514 Section 8) to the legacy IPv4
-				// announcements separately.
-				reachableUpdate.WithdrawnRoutes = reachableUpdate.NLRI
-			}
-		}
-		msg, err := p.nlri(operation, ph, reachableUpdate)
+		msg, err := p.nlri(AddPrefix, ph, reachableUpdate)
 		if err != nil {
 			glog.Errorf("failed to produce original NLRI message with error: %+v", err)
 			return

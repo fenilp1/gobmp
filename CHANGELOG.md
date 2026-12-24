@@ -4,6 +4,12 @@ Message updates and major project changes should be documented here.
 
 ## [Unreleased]
 
+### 2026-12-24
+
+#### Changed
+
+- Routes with a malformed D-PATH (RFC 10039 §4), PE Distinguisher Labels with the Partial bit set (RFC 6514 §8) or ATTR_SET (RFC 6368 §5) keep the BMP operation instead of being published as `del`. A valid D-PATH on a family other than IPVPN or EVPN no longer turns an announcement into `del` either, and is not reported. The malformed attribute is reported on `gobmp.parsed.attribute_error` (`attribute_type` 36, 27 or 128), and `d_path_attr` and `unknown_attributes` no longer carry the malformed bytes
+
 ### 2026-11-27
 
 #### Added

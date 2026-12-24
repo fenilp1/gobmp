@@ -860,20 +860,28 @@ func TestDPathPublicationRecovery(t *testing.T) {
 		raw       []byte
 		msgType   int
 	}{
-		{"malformed VPN", dPathAttribute(36, malformed), vpnReach, nil, "del", true, malformed, bmp.L3VPNV4Msg},
-		{"malformed VPNv6", dPathAttribute(36, malformed), vpn6Reach, nil, "del", true, malformed, bmp.L3VPNV6Msg},
-		{"malformed EVPN", dPathAttribute(36, malformed), evpnReach, nil, "del", true, malformed, bmp.EVPNMsg},
-		{"first malformed duplicate retained", append(dPathAttribute(36, malformed), dPathAttribute(36, valid)...), vpnReach, nil, "del", true, malformed, bmp.L3VPNV4Msg},
+		{"malformed VPN", dPathAttribute(36, malformed), vpnReach, nil, "add", true, nil, bmp.L3VPNV4Msg},
+		{"malformed VPNv6", dPathAttribute(36, malformed), vpn6Reach, nil, "add", true, nil, bmp.L3VPNV6Msg},
+		{"malformed EVPN", dPathAttribute(36, malformed), evpnReach, nil, "add", true, nil, bmp.EVPNMsg},
+		{"first malformed duplicate wins", append(dPathAttribute(36, malformed), dPathAttribute(36, valid)...), vpnReach, nil, "add", true, nil, bmp.L3VPNV4Msg},
 		{"first valid duplicate retained", append(dPathAttribute(36, valid), dPathAttribute(36, malformed)...), vpnReach, nil, "add", false, valid, bmp.L3VPNV4Msg},
-		{"unsupported MP family", dPathAttribute(36, valid), unicastReach, nil, "del", false, valid, bmp.UnicastPrefixV4Msg},
-		{"unsupported legacy family", dPathAttribute(36, valid), nil, []byte{24, 192, 0, 2}, "del", false, valid, bmp.UnicastPrefixV4Msg},
+		{"unsupported MP family", dPathAttribute(36, valid), unicastReach, nil, "add", false, valid, bmp.UnicastPrefixV4Msg},
+		{"unsupported legacy family", dPathAttribute(36, valid), nil, []byte{24, 192, 0, 2}, "add", false, valid, bmp.UnicastPrefixV4Msg},
 		{"absent unchanged", nil, unicastReach, nil, "add", false, nil, bmp.UnicastPrefixV4Msg},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			published := dPathPublish(t, append(tt.dpath, tt.mp...), tt.legacy)
+			published, diagnostics, _ := splitAttributeErrors(t, dPathPublish(t, append(tt.dpath, tt.mp...), tt.legacy))
 			if len(published) != 1 {
 				t.Fatalf("published %d messages, want 1", len(published))
+			}
+			// Only a malformed D-PATH is reported; a valid one on an unsupported family is not.
+			wantDiagnostics := 0
+			if tt.malformed {
+				wantDiagnostics = 1
+			}
+			if len(diagnostics) != wantDiagnostics {
+				t.Errorf("attribute errors = %d, want %d", len(diagnostics), wantDiagnostics)
 			}
 			if published[0].msgType != tt.msgType {
 				t.Errorf("message type = %d, want %d", published[0].msgType, tt.msgType)
@@ -891,7 +899,7 @@ func TestDPathPublicationRecovery(t *testing.T) {
 			if got.Attrs.DPathMalformed != tt.malformed || !bytes.Equal(got.Attrs.DPathAttr, tt.raw) {
 				t.Errorf("malformed = %v, raw = %x; want %v, %x", got.Attrs.DPathMalformed, got.Attrs.DPathAttr, tt.malformed, tt.raw)
 			}
-			wantDecoded := len(tt.raw) != 0 && !tt.malformed
+			wantDecoded := len(tt.raw) != 0
 			if (got.Attrs.DPath != nil) != wantDecoded {
 				t.Errorf("decoded D-PATH present = %v, want %v", got.Attrs.DPath != nil, wantDecoded)
 			}
@@ -941,71 +949,18 @@ func TestDPathPublicationMixedReachUnreach(t *testing.T) {
 	}
 }
 
-func TestDPathOperation(t *testing.T) {
-	valid := &bgp.Update{BaseAttributes: &bgp.BaseAttributes{DPath: &bgp.DPath{}}}
-	tests := []struct {
-		name   string
-		update *bgp.Update
-		afi    uint16
-		safi   uint8
-		want   int
-	}{
-		{"nil update", nil, 1, 1, AddPrefix},
-		{"nil attributes", &bgp.Update{}, 1, 1, AddPrefix},
-		{"absent", &bgp.Update{BaseAttributes: &bgp.BaseAttributes{}}, 1, 1, AddPrefix},
-		{"malformed without decoded path", &bgp.Update{BaseAttributes: &bgp.BaseAttributes{DPathMalformed: true}}, 1, 128, DelPrefix},
-		{"VPNv4", valid, 1, 128, AddPrefix},
-		{"VPNv6", valid, 2, 128, AddPrefix},
-		{"EVPN", valid, 25, 70, AddPrefix},
-		{"unicast", valid, 1, 1, DelPrefix},
-		{"EVPN SAFI with IPv4 AFI", valid, 1, 70, DelPrefix},
-		{"VPN SAFI with L2VPN AFI", valid, 25, 128, DelPrefix},
-	}
-	for _, tt := range tests {
-		t.Run(tt.name, func(t *testing.T) {
-			if got := attributeErrorOperation(tt.update, tt.afi, tt.safi); got != tt.want {
-				t.Errorf("attributeErrorOperation = %d, want %d", got, tt.want)
-			}
-		})
-	}
-}
-
-func TestAttrSetMalformedOperation(t *testing.T) {
-	update := &bgp.Update{BaseAttributes: &bgp.BaseAttributes{AttrSetMalformed: true}}
-	if got := attributeErrorOperation(update, 1, 1); got != DelPrefix {
-		t.Errorf("attributeErrorOperation = %d, want %d", got, DelPrefix)
-	}
-}
-
-// RFC 7606 Section 7.16: a malformed ATTR_SET withdraws the announced routes.
-func TestAttrSetMalformedPublishesWithdraw(t *testing.T) {
-	// ATTR_SET with a truncated Origin AS.
-	published := dPathPublish(t, []byte{0xc0, 128, 3, 0, 0, 1}, []byte{24, 198, 51, 100})
-	if len(published) != 1 || published[0].msgType != bmp.UnicastPrefixV4Msg {
-		t.Fatalf("published = %+v, want one unicast message", published)
-	}
-	var got struct {
-		Action string              `json:"action"`
-		Attrs  *bgp.BaseAttributes `json:"base_attrs"`
-	}
-	if err := json.Unmarshal(published[0].payload, &got); err != nil {
-		t.Fatal(err)
-	}
-	if got.Action != "del" || got.Attrs == nil || !got.Attrs.AttrSetMalformed || len(got.Attrs.UnknownAttributes) != 1 {
-		t.Errorf("got action %q attrs %+v, want del with raw ATTR_SET", got.Action, got.Attrs)
-	}
-}
-
 func TestDPathUpdateIsNotEndOfRIB(t *testing.T) {
 	malformed := dPathAttribute(36, []byte{1, 0})
 	reach := dPathReach(25, 70, []byte{192, 0, 2, 1}, nil)
-	if published := dPathPublish(t, append(malformed, reach...), nil); len(published) != 0 {
-		t.Fatalf("empty MP_REACH published %d messages, want 0", len(published))
+	published, _, _ := splitAttributeErrors(t, dPathPublish(t, append(malformed, reach...), nil))
+	if len(published) != 0 {
+		t.Fatalf("empty MP_REACH published %d route messages, want 0", len(published))
 	}
 	// RFC 4724 Section 2: an UPDATE carrying D-PATH besides the empty
 	// MP_UNREACH is not an End-of-RIB marker.
-	if published := dPathPublish(t, append(malformed, dPathUnreach(25, 70, nil)...), nil); len(published) != 0 {
-		t.Fatalf("D-PATH with empty MP_UNREACH published %d messages, want 0", len(published))
+	published, _, _ = splitAttributeErrors(t, dPathPublish(t, append(malformed, dPathUnreach(25, 70, nil)...), nil))
+	if len(published) != 0 {
+		t.Fatalf("D-PATH with empty MP_UNREACH published %d route messages, want 0", len(published))
 	}
 }
 
@@ -1100,6 +1055,7 @@ func TestDPathLegacyExplicitWithdrawals(t *testing.T) {
 	withdrawn := []byte{24, 198, 51, 100}
 	decode := func(t *testing.T, records []recordedMsg) []UnicastPrefix {
 		t.Helper()
+		records, _, _ = splitAttributeErrors(t, records)
 		messages := make([]UnicastPrefix, len(records))
 		for i, record := range records {
 			if record.msgType != bmp.UnicastPrefixV4Msg {
@@ -1124,15 +1080,15 @@ func TestDPathLegacyExplicitWithdrawals(t *testing.T) {
 		if len(got) != 2 {
 			t.Fatalf("published %d messages, want 2", len(got))
 		}
-		wantPrefixes := map[string]bool{"198.51.100.0": true, "192.0.2.0": true}
+		wantActions := map[string]string{"198.51.100.0": "del", "192.0.2.0": "add"}
 		for _, message := range got {
-			if !wantPrefixes[message.Prefix] || message.Action != "del" || message.IsEOR {
+			if wantActions[message.Prefix] != message.Action || message.IsEOR {
 				t.Errorf("unexpected publication: %+v", message)
 			}
-			delete(wantPrefixes, message.Prefix)
+			delete(wantActions, message.Prefix)
 		}
-		if len(wantPrefixes) != 0 {
-			t.Errorf("missing prefixes: %v", wantPrefixes)
+		if len(wantActions) != 0 {
+			t.Errorf("missing prefixes: %v", wantActions)
 		}
 	})
 }

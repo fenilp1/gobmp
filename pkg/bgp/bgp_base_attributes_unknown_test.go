@@ -212,9 +212,8 @@ func TestUnknownPathAttribute_FlagBitsPreserved(t *testing.T) {
 	})
 }
 
-// TestUnknownPathAttribute_MalformedAttrSet verifies that an ATTR_SET that
-// cannot be decoded is published raw as unknown type 128 instead of
-// disappearing together with everything inside it.
+// TestUnknownPathAttribute_MalformedAttrSet verifies that a nested ATTR_SET is
+// published raw as unknown type 128, and that a malformed one is not.
 func TestUnknownPathAttribute_MalformedAttrSet(t *testing.T) {
 	cases := []struct {
 		name      string
@@ -286,7 +285,10 @@ func TestUnknownPathAttribute_MalformedAttrSet(t *testing.T) {
 			if ba.AttrSetMalformed != tc.malformed {
 				t.Errorf("AttrSetMalformed = %v, want %v", ba.AttrSetMalformed, tc.malformed)
 			}
-			want := []UnknownPathAttribute{{Type: 128, Flags: 0xC0, Value: tc.value}}
+			var want []UnknownPathAttribute
+			if !tc.malformed {
+				want = []UnknownPathAttribute{{Type: 128, Flags: 0xC0, Value: tc.value}}
+			}
 			if !reflect.DeepEqual(ba.UnknownAttributes, want) {
 				t.Errorf("UnknownAttributes = %+v, want %+v", ba.UnknownAttributes, want)
 			}
@@ -308,9 +310,8 @@ func TestAttrSetFirstInstanceWins(t *testing.T) {
 	if !ba.AttrSetMalformed {
 		t.Error("AttrSetMalformed = false, want true from the first ATTR_SET")
 	}
-	want := []UnknownPathAttribute{{Type: 128, Flags: 0xC0, Value: malformed}}
-	if !reflect.DeepEqual(ba.UnknownAttributes, want) {
-		t.Errorf("UnknownAttributes = %+v, want only the first ATTR_SET %+v", ba.UnknownAttributes, want)
+	if ba.UnknownAttributes != nil {
+		t.Errorf("UnknownAttributes = %+v, want none: the nested second ATTR_SET is discarded", ba.UnknownAttributes)
 	}
 }
 

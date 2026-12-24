@@ -657,7 +657,7 @@ topics in this table are shown for `--split-af=true` (the default):
 | `gobmp.parsed.mup_v6` | MUP v6 routes |
 | `gobmp.parsed.mup` | Combined MUP v4/v6 routes (when `--split-af=false`) |
 | `gobmp.parsed.route_mirror_error` | Diagnostics for BMP Route Mirroring messages with the Errored PDU code (RFC 7854 §4.7) |
-| `gobmp.parsed.attribute_error` | Diagnostics for UPDATEs whose BGP Prefix-SID attribute cannot be decoded |
+| `gobmp.parsed.attribute_error` | Diagnostics for UPDATEs with a malformed BGP Prefix-SID, D-PATH, PE Distinguisher Labels or ATTR_SET attribute |
 | `gobmp.raw` | RAW OpenBMP binary messages (when `--bmp-raw=true`) |
 
 Opaque SAFI 72 records carry the eight wire bytes of the Route Distinguisher
@@ -708,8 +708,25 @@ SRGB length, discards the whole attribute (RFC 8669 §6). The exception is MUP I
 DSD announcements whose Prefix-SID is dropped, malformed or empty: they are
 still not published, as before. Consumers must not change
 route state from this topic. A Prefix-SID embedded in an ATTR_SET is not
-reported. The message carries `attribute_type` (40), `attribute` (the value as
-received, base64), `error`, and the peer and `timestamp` keys of the
+reported.
+
+The same topic reports a malformed D-PATH (type 36,
+[RFC 10039 §4](https://www.rfc-editor.org/rfc/rfc10039.html#section-4)), a
+malformed PE Distinguisher Labels attribute with the Partial bit set (type 27,
+[RFC 6514 §8](https://www.rfc-editor.org/rfc/rfc6514.html#section-8)) and a
+malformed ATTR_SET (type 128,
+[RFC 6368 §5](https://www.rfc-editor.org/rfc/rfc6368.html#section-5)).
+Routes keep their operation here too. A valid D-PATH on a family other than
+IPVPN (AFI 1 or 2, SAFI 128) or EVPN (AFI 25, SAFI 70) is published unchanged
+and not reported: RFC 10039 §4 makes it a treat-as-withdraw case for the
+router, not a malformed attribute. The malformed bytes are not published in
+`d_path_attr` or `unknown_attributes`, and `d_path_malformed`,
+`pe_distinguisher_labels_malformed` and `attr_set_malformed` stay set on the
+routes. An UPDATE produces one message for each malformed attribute type, for
+the first attribute of that type.
+
+Each message carries `attribute_type` (27, 36, 40 or 128), `attribute` (the
+value as received, base64), `error`, and the peer and `timestamp` keys of the
 `gobmp.parsed.route_mirror_error` message. NATS consumers subscribed to
 `gobmp.parsed.*` also receive the `gobmp.parsed.attribute_error` subject and
 should filter by subject if they do not want it. Like `route_mirror_error`, the

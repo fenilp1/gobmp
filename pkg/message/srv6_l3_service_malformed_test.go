@@ -129,7 +129,7 @@ func decodeSRv6Route(t *testing.T, payload []byte) srv6Route {
 
 // A malformed SRv6 Service TLV (RFC 9252 §7) leaves the operation of every route
 // as BMP conveyed it: gobmp is a monitor, and treat-as-withdraw is the action of
-// the receiving router (RFC 7606 §2, RFC 7854 §5). The Prefix-SID is dropped and
+// the receiving router (RFC 7606 §2). The Prefix-SID is dropped and
 // one diagnostic reports the error.
 func TestMalformedSRv6ServiceTLVKeepsTheOperationOfVPNRoutes(t *testing.T) {
 	wantPrefixes := map[uint16][]string{1: {"10.0.0.0", "10.0.1.0"}, 2: {"2001:db8::", "2001:db8:1::"}}

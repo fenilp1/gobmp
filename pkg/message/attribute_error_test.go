@@ -150,7 +150,7 @@ func TestAttributeErrorJSONHasExactlyTheDocumentedKeys(t *testing.T) {
 }
 
 // A received withdrawal keeps its operation whatever its Prefix-SID holds
-// (RFC 7854 §5: the router sends its own withdrawals).
+// (treat-as-withdraw is the receiving router's action, RFC 7606 §2).
 func TestAttributeErrorLeavesReceivedWithdrawalsAsWithdrawals(t *testing.T) {
 	v4Unreach := benchPathAttr(benchOptional, bgp.MP_UNREACH_NLRI, append([]byte{0x00, 0x01, 0x01}, benchV4Prefix(0)...))
 	vpnUnreach := benchPathAttr(benchOptional, bgp.MP_UNREACH_NLRI,
@@ -327,6 +327,43 @@ func TestAttributeErrorIsPublishedForARouteMirroredUpdate(t *testing.T) {
 	others, diagnostics, _ := splitAttributeErrors(t, pub.msgs)
 	if len(others) != 1 || len(diagnostics) != 1 {
 		t.Errorf("route messages, attribute errors = %d, %d, want 1, 1", len(others), len(diagnostics))
+	}
+}
+
+func TestEveryMalformedAttributeIsReportedWhileRoutesKeepTheirOperation(t *testing.T) {
+	// Each attribute is repeated with other bytes: only the first is reported (RFC 7606 §3(g)).
+	peLabels := make([]byte, 8)
+	dPath := []byte{1, 0}
+	attrSet := []byte{0, 0, 1}
+	extra := append(benchCommonAttrs(benchV4NH),
+		benchPathAttr(0xe0, 27, peLabels), benchPathAttr(0xe0, 27, make([]byte, 9)), // Partial bit set
+		benchPathAttr(benchOptionalTra, 36, dPath), benchPathAttr(benchOptionalTra, 36, []byte{2}),
+		benchPathAttr(benchOptionalTra, 128, attrSet), benchPathAttr(benchOptionalTra, 128, []byte{0}))
+	update := prefixSIDUpdate(benchV4Prefix(1), benchV4Prefix(0), extra, badL3Service, truncatedTLV)
+
+	routes, diagnostics, _ := splitAttributeErrors(t, srv6Publish(t, update))
+
+	var actions []string
+	for _, m := range routes {
+		var route UnicastPrefix
+		if err := json.Unmarshal(m.payload, &route); err != nil {
+			t.Fatalf("json.Unmarshal(%s) error = %v, want nil", m.payload, err)
+		}
+		actions = append(actions, route.Action+" "+route.Prefix)
+	}
+	if want := []string{"del 10.0.1.0", "add 10.0.0.0"}; !slices.Equal(actions, want) {
+		t.Errorf("routes = %v, want %v", actions, want)
+	}
+	got := map[uint8][]byte{}
+	for _, d := range diagnostics {
+		got[d.AttributeType] = d.Attribute
+		if d.Error == "" {
+			t.Errorf("attribute %d error = %q, want the decoding error", d.AttributeType, d.Error)
+		}
+	}
+	want := map[uint8][]byte{27: peLabels, 36: dPath, 40: badL3Service, 128: attrSet}
+	if len(diagnostics) != 4 || !reflect.DeepEqual(got, want) {
+		t.Errorf("attribute errors = %d carrying %x, want 4 carrying %x", len(diagnostics), got, want)
 	}
 }
 
